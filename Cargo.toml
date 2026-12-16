@@ -1,0 +1,9 @@
+[package]
+name = "batteryguard"
+version = "0.1.0"
+edition = "2021"
+description = "BatteryGuard laptop battery monitor and charging controls"
+
+[dependencies]
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
