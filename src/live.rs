@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 type Sample = Result<Value, String>;
 #[derive(Default)]
 pub(super) struct Monitor {
+    trends: Vec<Trend>,
     #[cfg(windows)]
     win: WinEdit,
     pending: Option<Receiver<Sample>>,
@@ -12,6 +13,93 @@ pub(super) struct Monitor {
     sample: Option<Sample>,
     #[cfg(target_os = "linux")]
     edits: std::collections::HashMap<String, Edit>,
+}
+#[derive(Default)]
+struct Trend {
+    key: String,
+    points: std::collections::VecDeque<(Instant, f32)>,
+    limits: Option<(u8, u8)>,
+}
+impl Trend {
+    fn record(&mut self, now: Instant, b: &Value) {
+        let key = format!("{}:{}:{}", b["id"], b["Name"], b["model"]);
+        if self.key != key {
+            self.points.clear();
+            self.key = key;
+        }
+        while self
+            .points
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t).as_secs() >= 1800)
+        {
+            self.points.pop_front();
+        }
+        if let Some(p) = percent(b) {
+            self.points.push_back((now, p as f32));
+        }
+    }
+    fn warning(&self, b: &Value) -> Option<&'static str> {
+        let (low, high) = self.limits.unwrap_or((20, 80));
+        let p = percent(b)?;
+        match status(b) {
+            "Đang xả" if p <= low as f64 => Some("Pin yếu · Hãy cắm nguồn."),
+            "Đang sạc" | "Đã đầy" | "Đang cắm nguồn" if p >= high as f64 => {
+                Some("Đã đạt mức pin cao · Có thể rút nguồn.")
+            }
+            _ => None,
+        }
+    }
+    fn show(&mut self, ui: &mut Ui) {
+        ui.label(label("Cảnh báo mức pin", 18., INK, true));
+        let (lo, hi) = self.limits.get_or_insert((20, 80));
+        ui.add(Slider::new(lo, 1..=(*hi - 1)).suffix("%").text("Khi xả"));
+        ui.add(Slider::new(hi, (*lo + 1)..=100).suffix("%").text("Khi sạc"));
+        ui.label(label(
+            "Chỉ nhắc trong ứng dụng, không tự ngắt sạc.",
+            14.,
+            MUTED,
+            false,
+        ));
+        ui.add_space(10.);
+        ui.label(label("Mức pin · 30 phút gần nhất", 16., INK, true));
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 86.), Sense::hover());
+        let paint = ui.painter();
+        let plot = Rect::from_min_max(rect.min + vec2(40., 8.), rect.max - vec2(4., 8.));
+        let y = |p: f32| plot.bottom() - plot.height() * p / 100.;
+        for level in [0, 50, 100] {
+            let h = y(level as f32);
+            paint.text(
+                pos2(rect.left(), h),
+                Align2::LEFT_CENTER,
+                format!("{level}%"),
+                font(12., false),
+                MUTED,
+            );
+            paint.line_segment(
+                [pos2(plot.left(), h), pos2(plot.right(), h)],
+                Stroke::new(1_f32, LINE),
+            );
+        }
+        let now = Instant::now();
+        let mut prev = None;
+        for &(t, p) in &self.points {
+            let age = now.duration_since(t).as_secs_f32();
+            if age > 1800. {
+                continue;
+            }
+            let pt = pos2(plot.right() - plot.width() * age / 1800., y(p));
+            if let Some((last, at)) = prev {
+                if t.duration_since(at).as_secs() < 30 {
+                    paint.line_segment([last, pt], Stroke::new(2_f32, MINT));
+                }
+            }
+            paint.circle_filled(pt, 2., MINT);
+            prev = Some((pt, t));
+        }
+        if prev.is_none() {
+            ui.label("Chưa có dữ liệu mức pin.");
+        }
+    }
 }
 #[cfg(target_os = "linux")]
 #[derive(Default)]
@@ -85,7 +173,12 @@ fn details(ui: &mut Ui, b: &Value) {
     } else {
         text(&b["Name"])
     };
-    ui.label(label(format!("{id}    /    {model}"), 16., MUTED, true));
+    let title = if b["id"].is_string() {
+        format!("{id}    /    {model}")
+    } else {
+        model.to_string()
+    };
+    ui.label(label(title, 16., MUTED, true));
     ui.horizontal(|ui| {
         ui.label(label(
             percent(b).map_or("—".into(), |p| format!("{p:.0}%")),
@@ -104,14 +197,13 @@ fn details(ui: &mut Ui, b: &Value) {
     }
     ui.add_space(12.);
     for (key, val) in [
-        ("Sức khỏe pin", number(b, "health_percent", "%")),
         ("Chu kỳ sạc", number(b, "cycle_count", "")),
         (
             "Năng lượng còn lại",
             metric(b, "energy_now_uwh", "remaining_mwh", "Wh"),
         ),
         (
-            "Dung lượng đầy",
+            "Dung lượng sạc đầy hệ thống báo",
             metric(b, "energy_full_uwh", "full_mwh", "Wh"),
         ),
         (
@@ -119,6 +211,7 @@ fn details(ui: &mut Ui, b: &Value) {
             metric(b, "energy_design_uwh", "design_mwh", "Wh"),
         ),
         ("Điện áp", metric(b, "voltage_uv", "voltage_mv", "V")),
+        ("Sạc đầy / thiết kế", number(b, "health_percent", "%")),
         ("Công suất", metric(b, "power_uw", "power_mw", "W")),
         ("Nhiệt độ", number(b, "temperature_c", " °C")),
     ] {
@@ -129,19 +222,9 @@ fn details(ui: &mut Ui, b: &Value) {
             });
         });
     }
+    ui.label(label("Tỷ lệ dung lượng có thể thay đổi theo chế độ bảo vệ pin. Chưa đủ dữ liệu để xác định độ chai vật lý.", 14., MUTED, false));
 }
 impl Monitor {
-    pub fn clear(&mut self) {
-        self.sample = None;
-        #[cfg(windows)]
-        {
-            self.win.confirm = None;
-        }
-        self.pending = None;
-        self.last = None;
-        #[cfg(target_os = "linux")]
-        self.edits.clear();
-    }
     fn refresh(&mut self, ctx: &Context) {
         if self.pending.is_some() {
             return;
@@ -164,6 +247,13 @@ impl Monitor {
                     return;
                 }
             };
+            if let Ok(report) = &data {
+                let list = batteries(report);
+                self.trends.resize_with(list.len(), Trend::default);
+                for (trend, b) in self.trends.iter_mut().zip(&list) {
+                    trend.record(Instant::now(), b);
+                }
+            }
             self.sample = Some(data);
             self.last = Some(Instant::now());
             self.pending = None;
@@ -176,13 +266,12 @@ impl Monitor {
         }
         ctx.request_repaint_after(Duration::from_secs(1));
     }
-    pub fn show(&mut self, ui: &mut Ui) -> bool {
+    pub fn show(&mut self, ui: &mut Ui) {
         #[cfg(windows)]
         if self.win.poll(ui.ctx()) {
             self.last = None;
         }
         self.poll(ui.ctx());
-        let mut back = false;
         let mut refresh = false;
         let report = self.sample.clone();
         let machine = report
@@ -225,27 +314,43 @@ impl Monitor {
         self.edits
             .retain(|id, _| list.iter().any(|b| b["id"].as_str() == Some(id)));
         if list.is_empty() {
-            card().show(ui,|ui|{
- ui.set_width(ui.available_width());
- ui.vertical_centered(|ui|{
- ui.add_space(60.);
- let (r,_)=ui.allocate_exact_size(vec2(74.,38.),Sense::hover());
- ui.painter().rect_stroke(r,6.,Stroke::new(3.0_f32,MUTED));
- ui.painter().rect_filled(Rect::from_center_size(r.right_center()+vec2(5.,0.),vec2(5.,16.)),2.,MUTED);
- ui.painter().line_segment([r.left_bottom()+vec2(9.,6.),r.right_top()-vec2(9.,6.)],Stroke::new(3.0_f32,MUTED));
- ui.add_space(18.);
- let(title,desc)=match &report{
- None=>("Đang tìm pin…","Đang đọc thông tin từ hệ điều hành."),
- Some(Err(e))=>("Không đọc được thông tin pin",e.as_str()),
- _=>("Không phát hiện pin hệ thống","Điều này bình thường trên PC để bàn. Bạn vẫn có thể thử sạc và xả với pin mô phỏng.")};
- ui.label(label(title,26.,INK,true));ui.label(label(desc,16.,MUTED,false));ui.add_space(18.);
- back=button(ui,"Quay lại mô phỏng",190.,true);
- ui.add_space(60.);
- });
- });
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.);
+                    let (r, _) = ui.allocate_exact_size(vec2(74., 38.), Sense::hover());
+                    ui.painter().rect_stroke(r, 6., Stroke::new(3.0_f32, MUTED));
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(r.right_center() + vec2(5., 0.), vec2(5., 16.)),
+                        2.,
+                        MUTED,
+                    );
+                    ui.painter().line_segment(
+                        [r.left_bottom() + vec2(9., 6.), r.right_top() - vec2(9., 6.)],
+                        Stroke::new(3.0_f32, MUTED),
+                    );
+                    ui.add_space(18.);
+                    let (title, desc) = match &report {
+                        None => ("Đang tìm pin…", "Đang đọc thông tin từ hệ điều hành."),
+                        Some(Err(e)) => ("Không đọc được thông tin pin", e.as_str()),
+                        _ => (
+                            "Không phát hiện pin hệ thống",
+                            "Điều này bình thường trên PC để bàn.",
+                        ),
+                    };
+                    ui.label(label(title, 26., INK, true));
+                    ui.label(label(desc, 16., MUTED, false));
+                    ui.add_space(18.);
+                    ui.add_space(60.);
+                });
+            });
         }
         for (i, b) in list.iter().enumerate() {
             ui.push_id(i, |ui| {
+                if let Some(msg) = self.trends[i].warning(b) {
+                    ui.label(label(msg, 18., Color32::from_rgb(255, 193, 97), true));
+                    ui.add_space(6.);
+                }
                 ui.columns(2, |cols| {
                     card().show(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
@@ -253,6 +358,9 @@ impl Monitor {
                     });
                     card().show(&mut cols[1], |ui| {
                         ui.set_width(ui.available_width());
+                        self.trends[i].show(ui);
+                        ui.add_space(8.);
+                        ui.separator();
                         ui.label(label("Điều khiển sạc", 20., INK, true));
                         ui.add_space(12.);
                         #[cfg(target_os = "linux")]
@@ -282,7 +390,6 @@ impl Monitor {
         if refresh {
             self.refresh(ui.ctx())
         }
-        back
     }
 }
 #[cfg(target_os = "linux")]
@@ -389,6 +496,38 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn alert_boundaries() {
+        let mut trend = Trend::default();
+        assert!(trend
+            .warning(&json!({"percent":20,"discharging":true}))
+            .is_some());
+        assert!(trend
+            .warning(&json!({"percent":80,"charging":true}))
+            .is_some());
+        assert!(trend
+            .warning(&json!({"percent":81,"discharging":true}))
+            .is_none());
+        assert!(trend.warning(&json!({"charging":true})).is_none());
+        trend.limits = Some((10, 90));
+        assert!(trend
+            .warning(&json!({"percent":80,"charging":true}))
+            .is_none());
+    }
+    #[test]
+    fn trend_window_and_device_change() {
+        let mut trend = Trend::default();
+        let start = Instant::now();
+        for sec in [0, 10, 1800] {
+            trend.record(
+                start + Duration::from_secs(sec),
+                &json!({"Name":"A","percent":55}),
+            );
+        }
+        assert_eq!(trend.points.len(), 2);
+        trend.record(start + Duration::from_secs(1801), &json!({"Name":"B"}));
+        assert!(trend.points.is_empty());
+    }
+    #[test]
     fn pc() {
         assert!(batteries(&json!({"batteries":[]})).is_empty());
     }
@@ -409,20 +548,6 @@ mod tests {
             Some(80.)
         );
         assert_eq!(percent(&json!({"full_mwh":0})), None);
-    }
-    #[test]
-    fn switch() {
-        let mut app = App::default();
-        app.sim.advance(60.);
-        app.sim.pause();
-        app.speed = 120;
-        app.select(true);
-        assert!(app.real);
-        app.select(false);
-        assert!(!app.real);
-        assert_eq!(app.sim.soc, 63.);
-        assert!(app.sim.paused);
-        assert_eq!(app.speed, 120);
     }
 }
 
@@ -466,10 +591,40 @@ impl WinEdit {
         true
     }
     fn show(&mut self, ui: &mut Ui, r: &Value) {
+        let admin = r["is_admin"] == true;
+        let role = if admin {
+            "Quyền quản trị"
+        } else {
+            "Quyền thường"
+        };
+        ui.label(label(
+            format!("BIOS {} · {role}", text(&r["bios_version"])),
+            15.,
+            MINT,
+            true,
+        ));
+        if let Some(items) = r["hp_adaptive"].as_array() {
+            for item in items {
+                ui.label(format!(
+                    "{} · {}",
+                    text(&item["Name"]),
+                    text(&item["CurrentValue"])
+                ));
+            }
+        }
         let c = &r["firmware_settings"];
         if let Some(err) = r["control_error"].as_str() {
-            ui.label("Chỉ giám sát. Kiểm tra Dell Command | PowerShell Provider hoặc HP InstrumentedBIOS.");
-            ui.label(err);
+            self.confirm = None;
+            if r["control_denied"] == true && !admin {
+                ui.label("Windows từ chối truy cập. Đóng ứng dụng, nhấp phải vào batteryguard-desktop.exe và chọn Run as administrator để thử lại.");
+            } else if r["control_denied"] == true {
+                ui.label("Quyền quản trị vẫn bị từ chối. Kiểm tra chính sách WMI và quyền truy cập BIOS.");
+            } else if err == "HP BIOS does not expose a supported writable battery profile" {
+                ui.label("BIOS HP không cung cấp cấu hình giới hạn sạc mà ứng dụng có thể chỉnh.");
+            } else {
+                ui.label("Chỉ giám sát pin.");
+                ui.label(err);
+            }
             return;
         }
         if !c.is_object() {

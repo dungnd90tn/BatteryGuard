@@ -13,7 +13,10 @@ function Read-Config($vendor) {
     }
     if ($vendor -match '^(HP\b|Hewlett)') {
         $ns = 'root/HP/InstrumentedBIOS'
-        $settings = @(Get-CimInstance -Namespace $ns -ClassName HP_BIOSEnumeration)
+        $settings = @(Get-CimInstance -Namespace $ns -ClassName HP_BIOSEnumeration -ErrorAction Stop)
+        $script:hpAdaptive = @($settings | Where-Object {
+            $_.Name -in 'Adaptive Battery Extender','Adaptive Battery Extender Status','Adaptive Battery Optimizer','Adaptive Battery Optimizer Status'
+        } | Select-Object Name,CurrentValue)
         foreach ($name in 'Battery Care Function','Battery Health Manager','HP Battery Health Manager') {
             $s = $settings | Where-Object { $_.Name -eq $name -and !$_.IsReadOnly } | Select-Object -First 1
             if (!$s) { continue }
@@ -115,4 +118,7 @@ function Apply-Request($req,$vendor,$model,$soc,$file) {
         throw "$failure / Previous settings read back"
     }
     if ($req.action -eq 'resume') {[IO.File]::Delete($file)}
+}
+function Read-Aggregate {
+    [Windows.Devices.Power.Battery,Windows.Devices.Power,ContentType=WindowsRuntime]::AggregateBattery.GetReport()
 }

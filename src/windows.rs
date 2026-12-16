@@ -56,6 +56,15 @@ fn parse(bytes: &[u8]) -> Result<Value> {
 }
 #[cfg(test)]
 #[test]
+fn full_capacity_is_independent_of_charge_level() {
+    for now in [0, 12000, 36530] {
+        let v = json!({"batteries":[{"remaining_mwh":now,"full_mwh":36530,"design_mwh":43300}]});
+        let report = parse(v.to_string().as_bytes()).unwrap();
+        assert_eq!(report["batteries"][0]["health_percent"], 84.4);
+    }
+}
+#[cfg(test)]
+#[test]
 fn windows_json() {
     assert_eq!(
         parse(br#"{"batteries":[{"full_mwh":60,"design_mwh":80}]}"#).unwrap()["batteries"][0]

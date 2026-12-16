@@ -1,6 +1,12 @@
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
 $pc = Get-CimInstance Win32_ComputerSystem
+$admin = $false
+try {
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+} catch {}
+$biosVersion = try { (Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion } catch { $null }
 $basic = @(Get-CimInstance Win32_Battery)
 function Read-WmiBattery($class) {
     try { Get-CimInstance -Namespace root/wmi -ClassName $class } catch {}
@@ -27,7 +33,33 @@ $batteries = @(foreach ($key in $names) {
         voltage_mv=$s.Voltage
     }
 })
+# AggregateBattery describes the whole system. Never assign its readings to one of several packs.
+if (!$writeRequest -and $basic.Count -eq 1 -and $batteries.Count -le 1) {
+    try {
+        $api = Read-Aggregate
+        if (!$api) {throw 'Battery report unavailable'}
+        if (!$batteries.Count) { $batteries = @([ordered]@{}) }
+        $pack = $batteries[0]
+        foreach ($pair in @(
+            @('design_mwh',$api.DesignCapacityInMilliwattHours),
+            @('full_mwh',$api.FullChargeCapacityInMilliwattHours),
+            @('remaining_mwh',$api.RemainingCapacityInMilliwattHours)
+        )) {
+            $old = $pack[$pair[0]]
+            $valid = $pair[1] -gt 0 -or ($pair[0] -eq 'remaining_mwh' -and $pair[1] -eq 0)
+            if (($null -eq $old -or $old -eq 4294967295 -or ($old -eq 0 -and $pair[0] -ne 'remaining_mwh')) -and $valid) {
+                $pack[$pair[0]] = $pair[1]
+            }
+        }
+        if ($null -ne $api.ChargeRateInMilliwatts) {
+            $pack.power_mw = [Math]::Abs([long]$api.ChargeRateInMilliwatts)
+        }
+        if ($null -eq $pack.charging) { $pack.status = [string]$api.Status }
+    } catch {}
+}
 $cfg=$null
+$script:hpAdaptive=@()
+$denied=$false
 $why=$null
 $hold=$null
 $restore=$null
@@ -44,7 +76,10 @@ try {
         if ($backup.model -eq $pc.Model -and (Same-Config $backup.target $cfg)) {$restore=$backup.before}
         else {$why='Saved limit differs from BIOS. Check BatteryGuard/hold.json before changing settings.'}
     } else {$hold=Get-Hold $cfg $soc}
-} catch {$why=$_.Exception.Message}
+} catch {
+    $why=$_.Exception.Message
+    $denied=($_.CategoryInfo.Category -eq 'PermissionDenied' -or $_.Exception.StatusCode -eq 'AccessDenied' -or $_.FullyQualifiedErrorId -match '80041003|80070005')
+}
 if ($writeRequest) {
     if ($why -or !$cfg) {throw "Cannot write BIOS. $why"}
     Apply-Request $writeRequest $pc.Manufacturer $pc.Model $soc $file
@@ -53,6 +88,10 @@ if ($writeRequest) {
 }
 [ordered]@{
     platform='windows'
+    is_admin=$admin
+    bios_version=$biosVersion
+    hp_adaptive=$script:hpAdaptive
+    control_denied=$denied
     vendor=$pc.Manufacturer
     model=$pc.Model
     batteries=$batteries

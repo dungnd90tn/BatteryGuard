@@ -1,12 +1,13 @@
 # BatteryGuard 0.4
 
-## Desktop mô phỏng
+## Desktop
 
-Chạy `./batteryguard-desktop` trên Linux. Biên dịch bằng `cargo build --release --locked --features desktop`. Chạy từ mã nguồn bằng `cargo run --release --features desktop --bin batteryguard-desktop`. Kiểm thử bằng `cargo test --release --features desktop`. Windows dùng cùng lệnh Cargo, bản Windows chưa được xác minh.
+Chạy `target\release\batteryguard-desktop.exe` trên Windows hoặc `./target/release/batteryguard-desktop` trên Linux. Ứng dụng đọc pin hệ thống, vẽ biểu đồ trong 30 phút gần nhất và hiển thị cảnh báo theo mức pin. Xem [hướng dẫn Desktop](DESKTOP.md) về quyền BIOS và giới hạn sạc.
 
-Desktop dùng egui/eframe và pin ảo, không truy cập driver pin. Phiên bắt đầu ở 62%, đang sạc 36 W, dung lượng 60 Wh, thời gian nhanh gấp 30. Chọn 120× để đạt ngưỡng 80% sau khoảng 9 giây từ lúc bắt đầu. Rút nguồn, chọn 600× với tải 18 W. Sau hơn 6 giây, cắm lại dưới 50% để tự sạc. Cắm giữa hai ngưỡng sẽ chờ. Cho phép sạc sau tạm dừng là thao tác thủ công có thể bắt đầu sạc dưới ngưỡng trên.
-
-Dừng thời gian đóng băng mô phỏng. Tạm dừng sạc chỉ chặn sạc. Biểu đồ giữ tối đa 30 phút ảo và hiển thị ngưỡng hiện tại. Chu kỳ EFC bằng tổng Wh đã xả chia 60 Wh. Mô hình tuyến tính chưa tính nhiệt độ, hao mòn hay giảm dòng khi gần đầy. Đặt lại hoặc đóng cửa sổ sẽ xoá phiên. Không ghi dữ liệu mô phỏng vào SQLite của CLI.
+```sh
+cargo build --release --locked --features desktop
+cargo test --release --locked --features desktop
+```
 
 ## CLI
 
@@ -20,7 +21,7 @@ cargo run --release -- record battery.db
 cargo run --release -- watch battery.db 60
 ```
 
-Dùng Ctrl+C để dừng theo dõi. Mỗi mẫu nằm trong bảng SQLite snapshots với thời gian Unix UTC và báo cáo JSON. Dữ liệu chỉ lưu cục bộ, chưa tự xoá. PC không có pin vẫn chạy được discover. Giá trị null nghĩa là không đọc được. Health tính theo dung lượng đầy chia dung lượng thiết kế.
+Dùng Ctrl+C để dừng theo dõi. Mỗi mẫu nằm trong bảng SQLite snapshots với thời gian Unix UTC và báo cáo JSON. Dữ liệu chỉ lưu cục bộ, chưa tự xoá. PC không có pin vẫn chạy được discover. Giá trị null nghĩa là không đọc được. `health_percent` là tỷ lệ dung lượng sạc đầy hệ thống báo trên dung lượng thiết kế.
 
 ## Linux
 
@@ -36,4 +37,4 @@ Bản Linux biên dịch sẵn trong thư mục dự án chạy bằng `./batter
 
 ## Windows
 
-Chạy target\\release\\batteryguard.exe discover. Xem win32_batteries và batteries để đối chiếu dữ liệu WMI. firmware_settings lấy từ DellBIOSProvider nếu đã cài hoặc HP InstrumentedBIOS nếu có. CLI Windows chỉ đọc. Desktop hỗ trợ cấu hình theo BIOS, xem [DESKTOP.md](DESKTOP.md). Cần kiểm thử trên laptop thật.
+Chạy target\\release\\batteryguard.exe discover. Xem win32_batteries và batteries để đối chiếu dữ liệu WMI. firmware_settings lấy từ DellBIOSProvider nếu đã cài hoặc HP InstrumentedBIOS nếu có. CLI Windows chỉ đọc. Desktop hỗ trợ cấu hình theo BIOS, xem [DESKTOP.md](DESKTOP.md).

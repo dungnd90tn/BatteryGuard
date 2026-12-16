@@ -13,6 +13,9 @@ function Expect-Failure($block,$desc) {
  Assert-True $failed $desc
 }
 function Import-Module {}
+function Read-Aggregate {
+ [pscustomobject]@{DesignCapacityInMilliwattHours=43300; FullChargeCapacityInMilliwattHours=36530; RemainingCapacityInMilliwattHours=0; ChargeRateInMilliwatts=-10412; Status='Discharging'}
+}
 function Get-Item($Path) {
  $key=($Path -split '\\')[-1]
  [pscustomobject]@{CurrentValue=$script:values[$key]}
@@ -83,6 +86,8 @@ $writeRequest=$null
 $r=(. "$PSScriptRoot/../src/discover.ps1" | ConvertFrom-Json)
 
 Assert-True ($r.hold.mode -eq '80%') 'HP discovery'
+Assert-True ($r.batteries[0].design_mwh -eq 43300 -and $r.batteries[0].full_mwh -eq 36530) 'Windows capacity fallback'
+Assert-True ($r.batteries[0].power_mw -eq 10412 -and $r.batteries[0].remaining_mwh -eq 0) 'Windows discharge and empty battery'
 $writeRequest=[pscustomobject]@{action='hold';expected=$r.firmware_settings;goal=$r.hold}
 $verified=(. "$PSScriptRoot/../src/discover.ps1")
 Assert-True ($verified -eq 'BatteryGuard-Verified') 'HP desktop write confirmation'
@@ -96,5 +101,8 @@ $script:hpSetting.CurrentValue='80%'
 Request resume (Read-Config HP) $orig
 $script:hpSetting.IsReadOnly=1
 Expect-Failure {Read-Config HP} 'HP read only'
+$script:hpSetting=[pscustomobject]@{Name='Adaptive Battery Extender Status';CurrentValue='Activated';IsReadOnly=1}
+$r=(. "$PSScriptRoot/../src/discover.ps1" | ConvertFrom-Json)
+Assert-True ($r.hp_adaptive[0].CurrentValue -eq 'Activated' -and !$r.firmware_settings -and !$r.hold) 'HP adaptive status without writable thresholds'
 [IO.Directory]::Delete((Join-Path $folder BatteryGuard))
 [IO.Directory]::Delete($folder)
