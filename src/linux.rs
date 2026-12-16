@@ -119,7 +119,7 @@ mod tests {
     use super::*;
     #[test]
     fn mock_battery() -> Result<()> {
-        let root = env::temp_dir().join(format!("bg-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("bg-test-{}", std::process::id()));
         fs::create_dir(&root)?;
         let p = root.join("BAT0");
         fs::create_dir(&p)?;

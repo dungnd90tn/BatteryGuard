@@ -1,18 +1,48 @@
 use super::*;
-#[cfg_attr(test, allow(dead_code))]
-pub fn discover() -> Result<Value> {
-    let out = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("discover.ps1"),
-        ])
+fn run(request: Option<&Value>) -> Result<Vec<u8>> {
+    let root = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
+    let path =
+        std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut cmd = std::process::Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let init = if let Some(r) = request {
+        cmd.env("BG_REQUEST", r.to_string());
+        "$writeRequest=$env:BG_REQUEST | ConvertFrom-Json"
+    } else {
+        "$writeRequest=$null"
+    };
+    let code = format!(
+        "{}\n{}\n{}",
+        include_str!("charge.ps1"),
+        init,
+        include_str!("discover.ps1")
+    );
+    let out = cmd
+        .args(["-NoProfile", "-NonInteractive", "-Command", &code])
         .output()?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).to_string().into());
+        return Err(String::from_utf8_lossy(&out.stderr)
+            .chars()
+            .take(600)
+            .collect::<String>()
+            .into());
     }
-    parse(&out.stdout)
+    Ok(out.stdout)
+}
+pub fn discover() -> Result<Value> {
+    parse(&run(None)?)
+}
+#[cfg(windows)]
+pub fn control(request: &Value) -> Result<()> {
+    let raw = run(Some(request))?;
+    if String::from_utf8_lossy(&raw).trim() != "BatteryGuard-Verified" {
+        return Err("Missing BIOS confirmation".into());
+    }
+    Ok(())
 }
 fn parse(bytes: &[u8]) -> Result<Value> {
     let mut report: Value = serde_json::from_slice(bytes)?;

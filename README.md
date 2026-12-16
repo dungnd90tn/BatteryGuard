@@ -1,4 +1,14 @@
-# BatteryGuard 0.1
+# BatteryGuard 0.4
+
+## Desktop mô phỏng
+
+Chạy `./batteryguard-desktop` trên Linux. Biên dịch bằng `cargo build --release --locked --features desktop`. Chạy từ mã nguồn bằng `cargo run --release --features desktop --bin batteryguard-desktop`. Kiểm thử bằng `cargo test --release --features desktop`. Windows dùng cùng lệnh Cargo, bản Windows chưa được xác minh.
+
+Desktop dùng egui/eframe và pin ảo, không truy cập driver pin. Phiên bắt đầu ở 62%, đang sạc 36 W, dung lượng 60 Wh, thời gian nhanh gấp 30. Chọn 120× để đạt ngưỡng 80% sau khoảng 9 giây từ lúc bắt đầu. Rút nguồn, chọn 600× với tải 18 W. Sau hơn 6 giây, cắm lại dưới 50% để tự sạc. Cắm giữa hai ngưỡng sẽ chờ. Cho phép sạc sau tạm dừng là thao tác thủ công có thể bắt đầu sạc dưới ngưỡng trên.
+
+Dừng thời gian đóng băng mô phỏng. Tạm dừng sạc chỉ chặn sạc. Biểu đồ giữ tối đa 30 phút ảo và hiển thị ngưỡng hiện tại. Chu kỳ EFC bằng tổng Wh đã xả chia 60 Wh. Mô hình tuyến tính chưa tính nhiệt độ, hao mòn hay giảm dòng khi gần đầy. Đặt lại hoặc đóng cửa sổ sẽ xoá phiên. Không ghi dữ liệu mô phỏng vào SQLite của CLI.
+
+## CLI
 
 CLI Rust theo dõi pin trên Linux và Windows. Biên dịch bằng Rust stable và trình biên dịch C cho SQLite. Trên Windows dùng MSVC Build Tools và Windows PowerShell có CIM.
 
@@ -26,4 +36,4 @@ Bản Linux biên dịch sẵn trong thư mục dự án chạy bằng `./batter
 
 ## Windows
 
-Chạy target\\release\\batteryguard.exe discover. Xem win32_batteries và batteries để đối chiếu dữ liệu WMI. firmware_settings lấy từ DellBIOSProvider nếu đã cài hoặc HP InstrumentedBIOS nếu có. Chưa hỗ trợ ghi cấu hình trên Windows. Cần kiểm thử trên laptop thật.
+Chạy target\\release\\batteryguard.exe discover. Xem win32_batteries và batteries để đối chiếu dữ liệu WMI. firmware_settings lấy từ DellBIOSProvider nếu đã cài hoặc HP InstrumentedBIOS nếu có. CLI Windows chỉ đọc. Desktop hỗ trợ cấu hình theo BIOS, xem [DESKTOP.md](DESKTOP.md). Cần kiểm thử trên laptop thật.

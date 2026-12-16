@@ -1,3 +1,5 @@
 /target/
 /batteryguard
 *.db*
+/batteryguard-desktop
+/batteryguard-desktop.exe

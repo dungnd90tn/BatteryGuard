@@ -1,9 +1,24 @@
 [package]
 name = "batteryguard"
-version = "0.1.0"
+default-run = "batteryguard"
+version = "0.4.0"
 edition = "2021"
 description = "BatteryGuard laptop battery monitor and charging controls"
 
 [dependencies]
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+[features]
+desktop = ["dep:eframe"]
+
+[dependencies.eframe]
+version = "0.29"
+optional = true
+default-features = false
+features = ["glow","default_fonts","wayland","x11"]
+
+[[bin]]
+name = "batteryguard-desktop"
+path = "src/bin/batteryguard-desktop.rs"
+required-features = ["desktop"]
