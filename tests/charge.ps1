@@ -1,6 +1,8 @@
 # Run in a fresh pwsh process. Every vendor API is replaced by a local fake.
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../src/charge.ps1"
+. "$PSScriptRoot/../src/cycles.ps1"
+function Read-CycleHistory {}
 $folder=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $file=Join-Path $folder 'hold.json'
 function Assert-True($condition,$desc) {
@@ -29,6 +31,9 @@ function Set-Item($Path,$Value) {
 }
 function Get-CimInstance($ClassName,$Namespace) {
  switch ($ClassName) {
+ 'BatteryTemperature' {$script:tempRows}
+ 'BatteryStatus' {$script:statusRow}
+ 'HP_BIOSNumericSensor' {$script:hpSensor}
  'HP_BIOSEnumeration' {$script:hpSetting}
  'HP_BIOSSettingInterface' {[pscustomobject]@{Test=$true}}
  'Win32_ComputerSystem' {[pscustomobject]@{Manufacturer=$script:vendor;Model='Laptop'}}
@@ -104,5 +109,64 @@ Expect-Failure {Read-Config HP} 'HP read only'
 $script:hpSetting=[pscustomobject]@{Name='Adaptive Battery Extender Status';CurrentValue='Activated';IsReadOnly=1}
 $r=(. "$PSScriptRoot/../src/discover.ps1" | ConvertFrom-Json)
 Assert-True ($r.hp_adaptive[0].CurrentValue -eq 'Activated' -and !$r.firmware_settings -and !$r.hold) 'HP adaptive status without writable thresholds'
+$script:hpSensor=[pscustomobject]@{Name='Primary Battery Temperature';CurrentReading=318;UnitModifier=-1;BaseUnits=2}
+$r=(. "$PSScriptRoot/../src/discover.ps1" | ConvertFrom-Json)
+Assert-True ($r.batteries[0].temperature_c -eq 31.8 -and $r.batteries[0].temperature_source -eq 'hp_bios') 'HP numeric sensor scaling'
+$script:hpSensor.BaseUnits=3
+$script:hpSensor.CurrentReading=860
+Assert-True ((Read-HpBatteryTemperature $script:hpSensor) -eq 30) 'HP Fahrenheit conversion'
+$script:hpSensor.Name='CPU Temperature'
+Assert-True ($null -eq (Read-HpBatteryTemperature $script:hpSensor)) 'Ignore CPU temperature'
+$script:statusRow=[pscustomobject]@{InstanceName='BAT0';Tag=2}
+$script:tempRows=@(
+ [pscustomobject]@{InstanceName='BAT1';Temperature=3020;Tag=2;Active=$true}
+ [pscustomobject]@{InstanceName='BAT0';Temperature=3030;Tag=1;Active=$true}
+ [pscustomobject]@{InstanceName='BAT0';Temperature=3040;Tag=2;Active=$false}
+ [pscustomobject]@{InstanceName='BAT0';Temperature=3050;Tag=2;Active=$true}
+)
+$r=(. "$PSScriptRoot/../src/discover.ps1" | ConvertFrom-Json)
+Assert-True ($r.batteries[0]._temperature_dk -eq 3050) 'Only active temperature with matching instance and tag'
 [IO.Directory]::Delete((Join-Path $folder BatteryGuard))
 [IO.Directory]::Delete($folder)
+
+# Counter selection and aggregation use synthetic inputs only.
+function Get-CimInstance($ClassName,$Namespace,$Filter) {
+ if ($ClassName -eq 'HP_BIOSSetting') {$script:counter}
+}
+$script:counter=[pscustomobject]@{Name='Primary Battery Cycle Count';Value='38 / 1000'}
+$pack=@{cycle_count=31}
+Set-CycleInfo $pack $true $true 'A'
+Assert-True ($pack.cycle_count -eq 38 -and $pack.cycle_source -eq 'hp_bios') 'HP priority and rated limit excluded'
+$script:counter.Name='Design Cycle Count'
+$pack=@{cycle_count=31}
+Set-CycleInfo $pack $true $true 'A'
+Assert-True ($pack.cycle_count -eq 31 -and $pack.cycle_source -eq 'wmi') 'WMI when HP has only design rating'
+$pack=@{cycle_count=0}
+Set-CycleInfo $pack $false $true 'A'
+Assert-True ($null -eq $pack.cycle_count -and $pack.cycle_source -eq 'unknown') 'Never assign system totals to separate batteries'
+$script:sampleXml=[xml]@'
+<BatteryReport>
+ <Batteries><Battery><RelativeCapacity>0</RelativeCapacity><DesignCapacity>50000</DesignCapacity><CycleCount>0</CycleCount></Battery></Batteries>
+ <History>
+  <HistoryEntry StartDate="2026-03-01" EndDate="2026-03-04" DesignCapacity="50000" BatteryChanged="0" ActiveDcEnergy="400000"/>
+  <HistoryEntry StartDate="2026-03-04" EndDate="2026-03-05" DesignCapacity="50000" BatteryChanged="1" ActiveDcEnergy="40000"/>
+  <HistoryEntry StartDate="2026-03-05" EndDate="2026-03-12" DesignCapacity="50000" BatteryChanged="0" ActiveDcEnergy="20000" CsDcEnergy="5000"/>
+  <HistoryEntry StartDate="2026-03-11" EndDate="2026-03-13" DesignCapacity="50000" BatteryChanged="0" ActiveDcEnergy="15000"/>
+  <HistoryEntry StartDate="2026-03-13" EndDate="2026-03-14" DesignCapacity="50000" BatteryChanged="0" ActiveDcEnergy="25000"/>
+ </History>
+</BatteryReport>
+'@
+$script:reads=0
+function Read-CycleHistory { $script:reads++; $script:sampleXml }
+$pack=@{cycle_count=0;design_mwh=50000}
+Set-CycleInfo $pack $true $false 'A'
+Assert-True ($null -eq $pack.cycle_count -and $pack.cycle_efc -eq 1 -and $pack.cycle_history.skipped -eq 1) 'Partial discharges, standby, replacement and overlap'
+$cycleCache=$nextCycleCache | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+$pack=@{cycle_count=0;design_mwh=50000}
+Set-CycleInfo $pack $true $false 'A'
+Assert-True ($script:reads -eq 1 -and $pack.cycle_efc -eq 1) 'No repeated battery reports during refresh'
+$script:sampleXml.BatteryReport.Batteries.Battery.CycleCount='12'
+$pack=@{cycle_count=0;design_mwh=50000}
+Set-CycleInfo $pack $true $false 'B'
+Assert-True ($script:reads -eq 2 -and $pack.cycle_count -eq 12 -and $pack.cycle_source -eq 'powercfg') 'New device invalidates cache and uses Windows counter'
+Assert-True ($null -eq (Measure-CycleHistory $script:sampleXml 40000)) 'Reject mismatched design capacity'

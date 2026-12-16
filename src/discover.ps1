@@ -14,6 +14,7 @@ function Read-WmiBattery($class) {
 $static = @(Read-WmiBattery BatteryStaticData)
 $full = @(Read-WmiBattery BatteryFullChargedCapacity)
 $cycles = @(Read-WmiBattery BatteryCycleCount)
+$temperatures = @(Read-WmiBattery BatteryTemperature)
 $status = @(Read-WmiBattery BatteryStatus)
 $names = @(($static + $full + $status) | Select-Object -ExpandProperty InstanceName -Unique)
 $batteries = @(foreach ($key in $names) {
@@ -21,12 +22,17 @@ $batteries = @(foreach ($key in $names) {
     $f = $full | Where-Object InstanceName -eq $key | Select-Object -First 1
     $c = $cycles | Where-Object InstanceName -eq $key | Select-Object -First 1
     $s = $status | Where-Object InstanceName -eq $key | Select-Object -First 1
+    $temp = $temperatures | Where-Object {
+        $_.InstanceName -eq $key -and $_.Active -ne $false -and
+        (!$s.Tag -or !$_.Tag -or $_.Tag -eq $s.Tag)
+    } | Select-Object -First 1
     [ordered]@{
         model=$d.DeviceName
         design_mwh=$d.DesignedCapacity
         full_mwh=$f.FullChargedCapacity
         remaining_mwh=$s.RemainingCapacity
         cycle_count=$c.CycleCount
+        _temperature_dk=$temp.Temperature
         charging=$s.Charging
         discharging=$s.Discharging
         online=$s.PowerOnline
@@ -86,7 +92,28 @@ if ($writeRequest) {
     Write-Output 'BatteryGuard-Verified'
     return
 }
+$script:nextCycleCache=$null
+$single=($basic.Count -eq 1 -and $batteries.Count -eq 1)
+if ($single -and $pc.Manufacturer -match '^(HP\b|Hewlett)' -and !$denied) {
+    try {
+        $sensors = Get-CimInstance -Namespace root/HP/InstrumentedBIOS -ClassName HP_BIOSNumericSensor -ErrorAction Stop
+        $reading = Read-HpBatteryTemperature $sensors
+        if ($null -ne $reading) {
+            $batteries[0].temperature_c=$reading
+            $batteries[0].temperature_source='hp_bios'
+        }
+    } catch {}
+}
+foreach ($pack in $batteries) {
+    try {
+        Set-CycleInfo $pack $single ($pc.Manufacturer -match '^(HP\b|Hewlett)') ($basic.DeviceID -join '|')
+    } catch {
+        $pack.cycle_count=$null
+        $pack.cycle_source='unknown'
+    }
+}
 [ordered]@{
+    _cycle_cache=$script:nextCycleCache
     platform='windows'
     is_admin=$admin
     bios_version=$biosVersion

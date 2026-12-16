@@ -16,6 +16,7 @@ pub(super) struct Monitor {
 }
 #[derive(Default)]
 struct Trend {
+    minutes: Option<u32>,
     key: String,
     points: std::collections::VecDeque<(Instant, f32)>,
     limits: Option<(u8, u8)>,
@@ -49,29 +50,82 @@ impl Trend {
             _ => None,
         }
     }
-    fn show(&mut self, ui: &mut Ui) {
-        ui.label(label("Cảnh báo mức pin", 18., INK, true));
+    fn alerts(&mut self, ui: &mut Ui) {
+        heading(ui, "Cảnh báo mức pin", AMBER);
+        ui.add_space(6.);
         let (lo, hi) = self.limits.get_or_insert((20, 80));
-        ui.add(Slider::new(lo, 1..=(*hi - 1)).suffix("%").text("Khi xả"));
-        ui.add(Slider::new(hi, (*lo + 1)..=100).suffix("%").text("Khi sạc"));
+        let previous_high = *hi;
+        ui.columns(2, |cols| {
+            for (col, (title, value, range, color)) in cols.iter_mut().zip([
+                ("Pin thấp", &mut *lo, 0..=100, AMBER),
+                ("Pin cao", &mut *hi, 0..=100, MINT),
+            ]) {
+                col.horizontal(|ui| {
+                    ui.label(label(title, 14., MUTED, false));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(label(format!("{value}%"), 16., color, true));
+                    });
+                });
+                col.spacing_mut().slider_width = col.available_width();
+                col.visuals_mut().selection.bg_fill = color;
+                col.add(
+                    Slider::new(value, range)
+                        .trailing_fill(true)
+                        .show_value(false),
+                );
+            }
+        });
+        *lo = (*lo).clamp(1, previous_high - 1);
+        *hi = (*hi).max(*lo + 1);
         ui.label(label(
             "Chỉ nhắc trong ứng dụng, không tự ngắt sạc.",
-            14.,
+            13.,
             MUTED,
             false,
         ));
-        ui.add_space(10.);
-        ui.label(label("Mức pin · 30 phút gần nhất", 16., INK, true));
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 86.), Sense::hover());
+    }
+    fn chart(&mut self, ui: &mut Ui) {
+        let mins = self.minutes.get_or_insert(30);
+        ui.horizontal(|ui| {
+            heading(ui, "Lịch sử mức pin", CYAN);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for n in [30, 15, 5] {
+                    let on = *mins == n;
+                    if ui
+                        .add(
+                            Button::new(label(
+                                format!("{n} phút"),
+                                13.,
+                                if on { CYAN } else { MUTED },
+                                true,
+                            ))
+                            .fill(if on {
+                                Color32::from_rgb(26, 55, 77)
+                            } else {
+                                CARD
+                            })
+                            .stroke(Stroke::NONE)
+                            .rounding(6.),
+                        )
+                        .clicked()
+                    {
+                        *mins = n;
+                    }
+                }
+            });
+        });
+        ui.add_space(9.);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 156.), Sense::hover());
         let paint = ui.painter();
-        let plot = Rect::from_min_max(rect.min + vec2(40., 8.), rect.max - vec2(4., 8.));
-        let y = |p: f32| plot.bottom() - plot.height() * p / 100.;
-        for level in [0, 50, 100] {
-            let h = y(level as f32);
+        let plot = Rect::from_min_max(rect.min + vec2(42., 8.), rect.max - vec2(9., 26.));
+        let y = |v: f32| plot.bottom() - plot.height() * v / 100.;
+        for v in [0, 25, 50, 75, 100] {
+            let h = y(v as f32);
             paint.text(
                 pos2(rect.left(), h),
                 Align2::LEFT_CENTER,
-                format!("{level}%"),
+                format!("{v}%"),
                 font(12., false),
                 MUTED,
             );
@@ -80,24 +134,63 @@ impl Trend {
                 Stroke::new(1_f32, LINE),
             );
         }
+        let divisions = if *mins == 5 { 5 } else { 3 };
+        for i in 0..=divisions {
+            let x = plot.right() - plot.width() * i as f32 / divisions as f32;
+            let (align, txt) = if i == 0 {
+                (Align2::RIGHT_BOTTOM, "Hiện tại".into())
+            } else {
+                (
+                    Align2::CENTER_BOTTOM,
+                    format!("-{} phút", i * *mins / divisions),
+                )
+            };
+            paint.text(pos2(x, rect.bottom()), align, txt, font(12., false), MUTED);
+        }
         let now = Instant::now();
-        let mut prev = None;
+        let span = (*mins * 60) as f32;
+        let mut prev: Option<(Pos2, Instant)> = None;
+        let mut near = None;
+        let mut distance = 20.;
         for &(t, p) in &self.points {
             let age = now.duration_since(t).as_secs_f32();
-            if age > 1800. {
+            if age > span {
                 continue;
             }
-            let pt = pos2(plot.right() - plot.width() * age / 1800., y(p));
+            let pt = pos2(plot.right() - age / span * plot.width(), y(p));
             if let Some((last, at)) = prev {
                 if t.duration_since(at).as_secs() < 30 {
-                    paint.line_segment([last, pt], Stroke::new(2_f32, MINT));
+                    let mut mesh = Mesh::default();
+                    for a in [last, pt] {
+                        mesh.colored_vertex(a, CYAN.gamma_multiply(0.26));
+                        mesh.colored_vertex(pos2(a.x, plot.bottom()), Color32::TRANSPARENT);
+                    }
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(2, 1, 3);
+                    paint.add(Shape::mesh(mesh));
+                    paint.line_segment([last, pt], Stroke::new(2_f32, CYAN));
                 }
             }
-            paint.circle_filled(pt, 2., MINT);
+            if let Some(cursor) = response.hover_pos() {
+                let diff = (cursor.x - pt.x).abs();
+                if diff < distance {
+                    distance = diff;
+                    near = Some((pt, age, p));
+                }
+            }
             prev = Some((pt, t));
         }
-        if prev.is_none() {
-            ui.label("Chưa có dữ liệu mức pin.");
+        if let Some((pt, _)) = prev {
+            paint.circle_filled(pt, 8., CYAN.gamma_multiply(0.2));
+            paint.circle_filled(pt, 4., CYAN);
+        }
+        if let Some((pt, age, p)) = near {
+            paint.line_segment(
+                [pos2(pt.x, plot.top()), pos2(pt.x, plot.bottom())],
+                Stroke::new(1_f32, MUTED),
+            );
+            paint.circle_filled(pt, 4., INK);
+            response.on_hover_text(format!("{p:.0}%  ·  {:.0} giây trước", age));
         }
     }
 }
@@ -166,6 +259,21 @@ fn metric(b: &Value, key: &str, alt: &str, unit: &str) -> String {
 fn number(b: &Value, k: &str, u: &str) -> String {
     b[k].as_f64().map_or("—".into(), |v| format!("{v}{u}"))
 }
+fn cycle_display(b: &Value) -> (&'static str, String) {
+    match b["cycle_source"].as_str() {
+        Some("energy_history") => (
+            "Chu kỳ xả ước tính",
+            b["cycle_efc"]
+                .as_f64()
+                .map_or("—".into(), |n| format!("{n:.1} EFC").replace('.', ",")),
+        ),
+        Some("hp_bios") => ("Chu kỳ sạc · HP BIOS", number(b, "cycle_count", "")),
+        Some("wmi") => ("Chu kỳ sạc · WMI", number(b, "cycle_count", "")),
+        Some("powercfg") => ("Chu kỳ sạc · Windows", number(b, "cycle_count", "")),
+        Some("unknown") => ("Chu kỳ sạc", "Chưa có dữ liệu".into()),
+        _ => ("Chu kỳ sạc", number(b, "cycle_count", "")),
+    }
+}
 fn details(ui: &mut Ui, b: &Value) {
     let id = text(&b["id"]);
     let model = if b["model"].is_string() {
@@ -178,51 +286,88 @@ fn details(ui: &mut Ui, b: &Value) {
     } else {
         model.to_string()
     };
-    ui.label(label(title, 16., MUTED, true));
     ui.horizontal(|ui| {
-        ui.label(label(
-            percent(b).map_or("—".into(), |p| format!("{p:.0}%")),
-            42.,
-            INK,
-            true,
-        ));
-        ui.label(label(status(b), 18., MINT, true));
+        heading(ui, "Trạng thái pin", MINT);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(Label::new(label(title, 13., MUTED, false)).truncate());
+        });
     });
-    if let Some(p) = percent(b) {
-        ui.add(
-            ProgressBar::new(p as f32 / 100.)
-                .fill(MINT)
-                .desired_height(12.),
-        );
-    }
+    visual::gauge(ui, percent(b), status(b));
+    ui.columns(2, |cols| {
+        for (col, (title, v)) in cols.iter_mut().zip([
+            ("Công suất", metric(b, "power_uw", "power_mw", "W")),
+            ("Điện áp", metric(b, "voltage_uv", "voltage_mv", "V")),
+        ]) {
+            Frame::none()
+                .fill(BG)
+                .rounding(9.)
+                .inner_margin(10.)
+                .show(col, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        ui.label(label(title, 13., MUTED, false));
+                        ui.label(label(v, 21., INK, true));
+                    });
+                });
+        }
+    });
     ui.add_space(12.);
     for (key, val) in [
-        ("Chu kỳ sạc", number(b, "cycle_count", "")),
         (
             "Năng lượng còn lại",
             metric(b, "energy_now_uwh", "remaining_mwh", "Wh"),
         ),
         (
-            "Dung lượng sạc đầy hệ thống báo",
+            "Dung lượng sạc đầy",
             metric(b, "energy_full_uwh", "full_mwh", "Wh"),
         ),
         (
             "Dung lượng thiết kế",
             metric(b, "energy_design_uwh", "design_mwh", "Wh"),
         ),
-        ("Điện áp", metric(b, "voltage_uv", "voltage_mv", "V")),
         ("Sạc đầy / thiết kế", number(b, "health_percent", "%")),
-        ("Công suất", metric(b, "power_uw", "power_mw", "W")),
-        ("Nhiệt độ", number(b, "temperature_c", " °C")),
+        cycle_display(b),
+        (
+            "Nhiệt độ pin",
+            b["temperature_c"].as_f64().map_or_else(
+                || "Chưa có dữ liệu".into(),
+                |t| format!("{t:.1} °C").replace('.', ","),
+            ),
+        ),
     ] {
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             ui.label(label(key, 15., MUTED, false));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(label(val, 16., INK, true));
             });
         });
+        if key == "Nhiệt độ pin" {
+            row.response
+                .on_hover_text(match b["temperature_source"].as_str() {
+                    Some("wmi") => "Nguồn · Windows WMI BatteryTemperature",
+                    Some("battery_driver") => "Nguồn · Trình điều khiển pin Windows",
+                    Some("hp_bios") => "Nguồn · Cảm biến pin HP BIOS",
+                    _ if b["temperature_c"].is_number() => "Nguồn · Trình điều khiển pin Linux",
+                    _ => "Hệ thống chưa cung cấp số đo từ cảm biến nhiệt độ pin.",
+                });
+        } else if key == "Chu kỳ xả ước tính" {
+            let h = &b["cycle_history"];
+            let date = |k: &str| text(&h[k]).split('T').next().unwrap_or("—");
+            row.response.on_hover_text(format!(
+                "Ước tính từ báo cáo pin Windows ({} đến {}).\nTổng năng lượng xả chia cho dung lượng thiết kế.\nChưa xác minh được bộ đếm phần cứng.",
+                date("start"), date("end")
+            ));
+        }
     }
-    ui.label(label("Tỷ lệ dung lượng có thể thay đổi theo chế độ bảo vệ pin. Chưa đủ dữ liệu để xác định độ chai vật lý.", 14., MUTED, false));
+    ui.add_space(6.);
+    ui.separator();
+    ui.add_space(5.);
+    ui.label(label(
+        "Dung lượng sạc đầy do hệ thống báo có thể thay đổi khi bật chế độ bảo vệ pin.",
+        13.,
+        MUTED,
+        false,
+    ));
 }
 impl Monitor {
     fn refresh(&mut self, ctx: &Context) {
@@ -277,34 +422,41 @@ impl Monitor {
         let machine = report
             .as_ref()
             .and_then(|v| v.as_ref().ok())
-            .map(|v| {
-                format!(
-                    "{}  •  {}  •  {}",
-                    text(&v["vendor"]),
-                    text(&v["model"]),
-                    text(&v["platform"])
-                )
+            .map(|r| {
+                let model = text(&r["model"]);
+                let vendor = text(&r["vendor"]);
+                if model.starts_with(vendor) {
+                    model.to_owned()
+                } else {
+                    format!("{vendor}  {model}")
+                }
             })
-            .unwrap_or_else(|| "Thiết bị hiện tại".into());
+            .unwrap_or_else(|| "Theo dõi pin hệ thống".into());
         ui.horizontal(|ui| {
-            ui.label(label(machine, 17., INK, true));
+            visual::brand(ui);
+            ui.add_space(3.);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width() - 220., 44.),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    ui.label(label("BatteryGuard", 24., INK, true));
+                    ui.add(Label::new(label(machine, 14., MUTED, false)).truncate());
+                },
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                    refresh = button(
-                        ui,
-                        if self.pending.is_some() {
-                            "Đang đọc…"
-                        } else {
-                            "Quét lại"
-                        },
-                        110.,
-                        false,
-                    );
-                });
-                ui.label(label("Tự cập nhật mỗi 5 giây", 14., MUTED, false));
+                refresh = visual::refresh_button(ui, self.pending.is_some());
+                ui.add_space(5.);
+                let (txt, color) = match &report {
+                    Some(Err(_)) => ("Lỗi kết nối", AMBER),
+                    _ => ("Tự động · 5 giây", MINT),
+                };
+                ui.label(label(txt, 14., color, true));
+                let (r, _) = ui.allocate_exact_size(vec2(10., 10.), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4., color);
             });
         });
-        ui.add_space(12.);
+        ui.add_space(16.);
         let list = report
             .as_ref()
             .and_then(|r| r.as_ref().ok())
@@ -351,38 +503,58 @@ impl Monitor {
                     ui.label(label(msg, 18., Color32::from_rgb(255, 193, 97), true));
                     ui.add_space(6.);
                 }
-                ui.columns(2, |cols| {
-                    card().show(&mut cols[0], |ui| {
-                        ui.set_width(ui.available_width());
-                        details(ui, b);
-                    });
-                    card().show(&mut cols[1], |ui| {
-                        ui.set_width(ui.available_width());
-                        self.trends[i].show(ui);
-                        ui.add_space(8.);
-                        ui.separator();
-                        ui.label(label("Điều khiển sạc", 20., INK, true));
-                        ui.add_space(12.);
-                        #[cfg(target_os = "linux")]
-                        if let Some(id) = b["id"].as_str() {
-                            let e = self.edits.entry(id.into()).or_insert_with(|| Edit::new(b));
-                            ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                                refresh |= e.show(ui, id, b)
+                let width = ui.available_width();
+                let left = (width * 0.405).clamp(320., 480.);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.;
+                    ui.allocate_ui_with_layout(
+                        vec2(left, 0.),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            card().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                details(ui, b);
                             });
-                        }
-                        #[cfg(windows)]
-                        if i == 0 {
-                            if let Some(Ok(report)) = &report {
-                                ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                                    self.win.show(ui, report)
-                                });
-                            }
-                        } else {
-                            ui.label(
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        vec2(width - left - 16., 0.),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.;
+                            card().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                self.trends[i].chart(ui);
+                            });
+                            ui.add_space(10.);
+                            card().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                self.trends[i].alerts(ui);
+                            });
+                            ui.add_space(10.);
+                            card().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                heading(ui, "Điều khiển sạc", MINT);
+                                ui.add_space(6.);
+                                #[cfg(target_os = "linux")]
+                                if let Some(id) = b["id"].as_str() {
+                                    let e =
+                                        self.edits.entry(id.into()).or_insert_with(|| Edit::new(b));
+                                    refresh |= e.show(ui, id, b, self.pending.is_none());
+                                }
+                                #[cfg(windows)]
+                                if i == 0 {
+                                    if let Some(Ok(report)) = &report {
+                                        self.win.show(ui, report, self.pending.is_none());
+                                    }
+                                } else {
+                                    ui.label(
                                 "Cài đặt BIOS áp dụng cho hệ thống. Xem bảng điều khiển đầu tiên.",
                             );
-                        }
-                    });
+                                }
+                            });
+                        },
+                    );
                 })
             });
             ui.add_space(12.);
@@ -403,7 +575,7 @@ impl Edit {
             ..Default::default()
         }
     }
-    fn show(&mut self, ui: &mut Ui, id: &str, b: &Value) -> bool {
+    fn show(&mut self, ui: &mut Ui, id: &str, b: &Value, can_write: bool) -> bool {
         let thresholds = b["thresholds_exposed"] == true;
         let pause = b["pause_exposed"] == true;
         if !thresholds && !pause {
@@ -429,7 +601,10 @@ impl Edit {
                 "pause" => "Tạm dừng sạc".into(),
                 _ => "Trở về sạc tự động".into(),
             });
-            if button(ui, "Xác nhận thay đổi", 180., true) {
+            if ui
+                .add_enabled_ui(can_write, |ui| button(ui, "Xác nhận thay đổi", 180., true))
+                .inner
+            {
                 self.confirm = None;
                 let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
                 self.notice = match batteryguard::linux::control(
@@ -495,6 +670,63 @@ impl Edit {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn cycle_sources_are_distinct() {
+        let estimated =
+            json!({"cycle_source":"energy_history","cycle_count":null,"cycle_efc":97.4});
+        assert_eq!(
+            cycle_display(&estimated),
+            ("Chu kỳ xả ước tính", "97,4 EFC".into())
+        );
+        assert_eq!(
+            cycle_display(&json!({"cycle_source":"unknown","cycle_count":0})).1,
+            "Chưa có dữ liệu"
+        );
+        assert_eq!(
+            cycle_display(&json!({"cycle_source":"hp_bios","cycle_count":0})).1,
+            "0"
+        );
+        assert_eq!(cycle_display(&json!({"cycle_count":54})).1, "54");
+    }
+    #[test]
+    fn background_refresh_keeps_dashboard_steady() {
+        let ctx = Context::default();
+        let mut fonts = FontDefinitions::default();
+        fonts.families.insert(
+            FontFamily::Name("bold".into()),
+            fonts.families[&FontFamily::Proportional].clone(),
+        );
+        ctx.set_fonts(fonts);
+        let mut monitor = Monitor {
+            sample: Some(Ok(json!({
+                "vendor":"HP","model":"HP Laptop","bios_version":"F.12",
+                "control_denied":true,"control_error":"Access denied",
+                "batteries":[{"percent":75,"discharging":true}]
+            }))),
+            last: Some(Instant::now()),
+            trends: vec![Trend::default()],
+            ..Default::default()
+        };
+        let render = |monitor: &mut Monitor| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080., 700.))),
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| monitor.show(ui));
+            })
+            .shapes
+        };
+        render(&mut monitor);
+        let idle = render(&mut monitor);
+        let (_sender, receiver) = mpsc::channel();
+        monitor.pending = Some(receiver);
+        let reading = render(&mut monitor);
+        assert!(
+            idle == reading,
+            "Waiting for a sample changed the visible dashboard"
+        );
+    }
     #[test]
     fn alert_boundaries() {
         let mut trend = Trend::default();
@@ -590,7 +822,7 @@ impl WinEdit {
         self.writing = None;
         true
     }
-    fn show(&mut self, ui: &mut Ui, r: &Value) {
+    fn show(&mut self, ui: &mut Ui, r: &Value, can_write: bool) {
         let admin = r["is_admin"] == true;
         let role = if admin {
             "Quyền quản trị"
@@ -616,7 +848,7 @@ impl WinEdit {
         if let Some(err) = r["control_error"].as_str() {
             self.confirm = None;
             if r["control_denied"] == true && !admin {
-                ui.label("Windows từ chối truy cập. Đóng ứng dụng, nhấp phải vào batteryguard-desktop.exe và chọn Run as administrator để thử lại.");
+                ui.label(label("Để đọc cấu hình BIOS, nhấp phải vào BatteryGuard và chọn Run as administrator.",14.,MUTED,false));
             } else if r["control_denied"] == true {
                 ui.label("Quyền quản trị vẫn bị từ chối. Kiểm tra chính sách WMI và quyền truy cập BIOS.");
             } else if err == "HP BIOS does not expose a supported writable battery profile" {
@@ -659,7 +891,10 @@ impl WinEdit {
             if req["action"] == "hold" {
                 ui.label("Giới hạn tạm thời theo BIOS. Không đảm bảo dừng ngay. Chọn Tiếp tục để phục hồi cấu hình.");
             }
-            if button(ui, "Xác nhận ghi BIOS", 190., true) {
+            if ui
+                .add_enabled_ui(can_write, |ui| button(ui, "Xác nhận ghi BIOS", 190., true))
+                .inner
+            {
                 let (tx, rx) = mpsc::channel();
                 self.writing = Some(rx);
                 self.confirm = None;

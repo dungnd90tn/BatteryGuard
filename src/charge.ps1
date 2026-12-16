@@ -122,3 +122,22 @@ function Apply-Request($req,$vendor,$model,$soc,$file) {
 function Read-Aggregate {
     [Windows.Devices.Power.Battery,Windows.Devices.Power,ContentType=WindowsRuntime]::AggregateBattery.GetReport()
 }
+
+# HP CMI numeric sensor values use BaseUnits * 10^UnitModifier.
+function Read-HpBatteryTemperature($sensors) {
+    foreach ($sensor in $sensors) {
+        if ($sensor.Name -notmatch '^(Primary )?Battery( [0-9]+)? Temp(erature)?( Sensor)?$') {continue}
+        if ($null -eq $sensor.CurrentReading -or $null -eq $sensor.UnitModifier -or
+            $sensor.CurrentReading -ge 4294967295) {continue}
+        $value = $sensor.CurrentReading * [Math]::Pow(10, $sensor.UnitModifier)
+        switch ($sensor.BaseUnits) {
+            2 { $c = $value }
+            3 { $c = ($value - 32) / 1.8 }
+            4 { $c = $value - 273.15 }
+            default { $c = $null }
+        }
+        if ($null -ne $c -and $c -ge -100 -and $c -le 150) {
+            return [Math]::Round($c, 1, [MidpointRounding]::AwayFromZero)
+        }
+    }
+}

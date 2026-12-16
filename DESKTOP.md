@@ -1,10 +1,22 @@
 # BatteryGuard Desktop 0.4
 
-Chạy `batteryguard-desktop.exe` trên Windows hoặc `./batteryguard-desktop` trên Linux. Ứng dụng tự đọc pin khi mở, quét lại sau mỗi 5 giây hoặc khi chọn **Quét lại**. Dấu gạch ngang nghĩa là thiếu dữ liệu.
+Chạy `batteryguard-desktop.exe` trên Windows hoặc `./batteryguard-desktop` trên Linux. Ứng dụng tự đọc pin khi mở, quét lại sau mỗi 5 giây hoặc khi nhấn biểu tượng mũi tên vòng tròn ở góc trên bên phải. Dấu gạch ngang nghĩa là thiếu dữ liệu.
 
-Biểu đồ giữ 30 phút gần nhất của từng pin trong phiên. Cảnh báo trong cửa sổ mặc định ở mức 20% trở xuống khi xả và 80% trở lên khi sạc hoặc cắm điện. Kéo hai thanh để thay đổi trong phiên. Cảnh báo không ghi BIOS và không tự ngắt sạc. Khi đóng ứng dụng, lịch sử biểu đồ và tùy chỉnh cảnh báo sẽ mất.
+Biểu đồ giữ 30 phút gần nhất của từng pin trong phiên. Chọn khung 5, 15 hoặc 30 phút và di chuột lên đường biểu diễn để xem từng mẫu. Cảnh báo trong cửa sổ mặc định ở mức 20% trở xuống khi xả và 80% trở lên khi sạc hoặc cắm điện. Kéo hai thanh để thay đổi trong phiên. Cảnh báo không ghi BIOS và không tự ngắt sạc. Khi đóng ứng dụng, lịch sử biểu đồ và tùy chỉnh cảnh báo sẽ mất.
 
 Trên Windows với một pin, ứng dụng bổ sung dữ liệu từ Windows.Devices.Power khi WMI thiếu dung lượng. Tỷ lệ sạc đầy / thiết kế dùng dung lượng sạc đầy hệ thống báo, độc lập với mức năng lượng còn lại. Chỉ số này có thể biến động và không xác định được mức hao mòn vật lý.
+
+### Nhiệt độ pin
+
+Di chuột lên dòng **Nhiệt độ pin** để xem nguồn đo. Trên Windows, ứng dụng ưu tiên WMI BatteryTemperature theo từng pin. Với máy một pin, ứng dụng còn thử [cảm biến số HP](https://h20331.www2.hp.com/hpsub/downloads/cmi_whitepaper.pdf#page=10) có tên chỉ rõ nhiệt độ pin và [trình điều khiển pin Windows](https://learn.microsoft.com/en-us/windows/win32/power/battery-query-information-str). Ứng dụng chuyển số đo sang °C. Nếu không lấy được số đo hợp lệ, ứng dụng hiển thị **Chưa có dữ liệu**. Nhiệt độ CPU và vùng nhiệt hệ thống không được dùng thay cho nhiệt độ pin.
+
+### Chu kỳ pin trên Windows
+
+[HP Battery Check](https://support.hp.com/ie-en/document/ish_2268927-1713329-16) hiển thị **Cycle count** trong **Battery Details** hoặc **Advanced Information**. Một lần cắm sạc có thể chỉ bổ sung một phần dung lượng. Nếu HP hiển thị 38/1000 thì số chu kỳ đã dùng là 38.
+
+Với một pin HP, BatteryGuard thử đọc trường đếm chu kỳ được đặt tên rõ ràng trong HP_BIOSSetting hoặc HP_BIOSSensor. Tùy máy và quyền truy cập, HP có thể chỉ cung cấp số này qua công cụ chẩn đoán riêng. Ứng dụng không tự chạy HP Battery Check. Khi không lấy được số của HP, ứng dụng dùng WMI theo từng pin, sau đó thử [báo cáo Windows](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options#batteryreport) cho máy một pin. [Microsoft](https://learn.microsoft.com/en-us/windows/win32/power/battery-information-str) cho biết giá trị 0 cũng có thể xuất hiện khi pin thiếu bộ đếm, nên ứng dụng coi số 0 từ Windows là chưa xác định.
+
+**Chu kỳ xả ước tính (EFC)** chỉ hiện khi thiếu bộ đếm và báo cáo có dữ liệu phù hợp. Ứng dụng cộng năng lượng xả khi hoạt động và chờ kết nối, chia cho dung lượng thiết kế. Đây là ước tính của BatteryGuard trong khoảng lịch sử Windows còn lưu. Dữ liệu có thể thiếu ngày hiện tại hoặc có khoảng trống. Ứng dụng bỏ các kỳ chồng lấn và bắt đầu lại sau kỳ đánh dấu thay pin hoặc khác dung lượng thiết kế. Di chuột vào dòng EFC để xem thời gian. Bản tổng hợp được dùng lại trong cùng giờ và cùng phiên để tránh tạo báo cáo mỗi lần quét.
 
 Desktop không ghi lịch sử pin thật vào SQLite. Dùng `./batteryguard watch battery.db 60` nếu cần lưu mẫu mỗi phút.
 

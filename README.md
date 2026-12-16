@@ -38,3 +38,5 @@ Bản Linux biên dịch sẵn trong thư mục dự án chạy bằng `./batter
 ## Windows
 
 Chạy target\\release\\batteryguard.exe discover. Xem win32_batteries và batteries để đối chiếu dữ liệu WMI. firmware_settings lấy từ DellBIOSProvider nếu đã cài hoặc HP InstrumentedBIOS nếu có. CLI Windows chỉ đọc. Desktop hỗ trợ cấu hình theo BIOS, xem [DESKTOP.md](DESKTOP.md).
+
+Trên Windows, `cycle_count` chỉ chứa số chu kỳ đọc được hoặc `null`. Nguồn `cycle_source` gồm `hp_bios`, `wmi`, `powercfg`, `energy_history` hoặc `unknown`. Khi dùng lịch sử, `cycle_efc` là ước tính riêng và `cycle_history` chứa thời gian, năng lượng, dung lượng thiết kế và số kỳ bỏ qua vì chồng lấn hoặc không hợp lệ. Xem [cách tính và giới hạn](DESKTOP.md#chu-kỳ-pin-trên-windows).
